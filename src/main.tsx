@@ -4,6 +4,7 @@ import { App } from './App';
 import './styles/tokens.css';
 import './styles/global.css';
 import './components/ui.css';
+import './components/study.css';
 
 const rootElement = document.getElementById('root');
 
