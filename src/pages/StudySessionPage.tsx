@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { SessionSummaryView } from '../components/SessionSummaryView';
@@ -8,6 +8,13 @@ import { StudyTimerBar } from '../components/StudyTimerBar';
 import { formatDateTime, formatRelativeTime } from '../domain/format';
 import { generateId } from '../domain/id';
 import { getDueCardsForDeck, getNearestNextReviewAt } from '../domain/leitner';
+import {
+  applyRedo,
+  applyUndo,
+  createEmptyHistory,
+  pushHistoryEntry,
+  type StudyHistoryState,
+} from '../domain/sessionHistory';
 import {
   answerCurrentCard,
   endStudySessionEarly,
@@ -38,14 +45,16 @@ export function StudySessionPage() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
 
-  // Keep latest state in a ref so timer callbacks always read fresh data without resetting the timer
+  // In-memory Undo/Redo stacks (automatically cleared on reload or session end)
+  const [history, setHistory] = useState<StudyHistoryState>(() => createEmptyHistory());
+
   const dataRef = useRef(data);
   dataRef.current = data;
 
-  // Synchronous per-step submission lock preventing double clicks and click-vs-timeout races
   const submittedStepKeyRef = useRef<string | null>(null);
 
   const activeSession = data.activeSession;
+  const activeSessionId = activeSession?.id ?? null;
   const isConflictView =
     activeSession !== null && deckId !== undefined && deckId !== activeSession.deckId;
   const currentCard = activeSession ? getCurrentSessionCard(data) : null;
@@ -53,6 +62,16 @@ export function StudySessionPage() {
   const currentStepKey = activeSession
     ? buildStepKey(activeSession.id, activeSession.currentIndex)
     : 'idle';
+
+  // Clear in-memory history whenever a session finishes, changes, or disappears
+  useEffect(() => {
+    setHistory(createEmptyHistory());
+  }, [activeSessionId]);
+
+  // Release step lock after React commits navigation to a different card index
+  useEffect(() => {
+    submittedStepKeyRef.current = null;
+  }, [currentStepKey]);
 
   const isTimedCardActive =
     activeSession !== null &&
@@ -73,10 +92,10 @@ export function StudySessionPage() {
       }
 
       const currentData = dataRef.current;
-      const session = currentData.activeSession;
-      if (!session) return;
+      const sessionBefore = currentData.activeSession;
+      if (!sessionBefore) return;
 
-      const actualStepKey = buildStepKey(session.id, session.currentIndex);
+      const actualStepKey = buildStepKey(sessionBefore.id, sessionBefore.currentIndex);
       if (actualStepKey !== expectedStepKey) {
         return;
       }
@@ -87,16 +106,29 @@ export function StudySessionPage() {
         return;
       }
 
-      // Lock this step immediately before React re-renders
       submittedStepKeyRef.current = expectedStepKey;
       setSessionError(null);
 
       if (result.summary) {
         setConfirmEndOpen(false);
+        setHistory(createEmptyHistory());
         setCompletedSummary({
           summary: result.summary,
           deckName: getDeckName(result.summary.deckId),
         });
+      } else if (
+        sessionBefore.mode === 'normal' &&
+        result.data.activeSession !== null
+      ) {
+        const sessionAfter = result.data.activeSession;
+        setHistory((prev) =>
+          pushHistoryEntry(prev, {
+            cardBefore: result.cardBefore,
+            cardAfter: result.cardAfter,
+            sessionBefore,
+            sessionAfter,
+          })
+        );
       }
 
       updateData(() => result.data);
@@ -133,6 +165,7 @@ export function StudySessionPage() {
     }
 
     submittedStepKeyRef.current = null;
+    setHistory(createEmptyHistory());
     setCompletedSummary(null);
     updateData(() => result.data);
   };
@@ -150,11 +183,32 @@ export function StudySessionPage() {
     });
   };
 
+  const handleUndo = () => {
+    const result = applyUndo(dataRef.current, history);
+    if (!result.ok) return;
+
+    submittedStepKeyRef.current = null;
+    setSessionError(null);
+    setHistory(result.history);
+    updateData(() => result.data);
+  };
+
+  const handleRedo = () => {
+    const result = applyRedo(dataRef.current, history);
+    if (!result.ok) return;
+
+    submittedStepKeyRef.current = null;
+    setSessionError(null);
+    setHistory(result.history);
+    updateData(() => result.data);
+  };
+
   const handleConfirmEndEarly = () => {
     const result = endStudySessionEarly(dataRef.current, Date.now());
     setConfirmEndOpen(false);
     setSessionError(null);
     submittedStepKeyRef.current = null;
+    setHistory(createEmptyHistory());
 
     if (result.summary) {
       setCompletedSummary({
@@ -185,7 +239,6 @@ export function StudySessionPage() {
   if (activeSession) {
     const activeDeckName = getDeckName(activeSession.deckId);
 
-    // Enforce single unfinished session rule if user navigates to a different deck
     if (isConflictView && deckId) {
       const requestedDeckName = getDeckName(deckId);
       return (
@@ -253,6 +306,11 @@ export function StudySessionPage() {
       );
     }
 
+    const canUndo =
+      activeSession.mode === 'normal' && history.undoStack.length > 0;
+    const canRedo =
+      activeSession.mode === 'normal' && history.redoStack.length > 0;
+
     return (
       <div className="page-stack">
         {sessionError && (
@@ -274,6 +332,33 @@ export function StudySessionPage() {
           onRequestEndEarly={() => setConfirmEndOpen(true)}
           timerSlot={
             activeSession.mode === 'timed' ? <StudyTimerBar timer={timer} /> : undefined
+          }
+          footerSlot={
+            <div className="history-bar" aria-label="Session history controls">
+              <div className="action-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!canUndo}
+                  onClick={handleUndo}
+                >
+                  ↶ Undo
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!canRedo}
+                  onClick={handleRedo}
+                >
+                  ↷ Redo
+                </button>
+              </div>
+              <span className="history-hint">
+                {activeSession.mode === 'timed'
+                  ? 'Undo / Redo is disabled in Timed Mode.'
+                  : `${history.undoStack.length} undoable • ${history.redoStack.length} redoable`}
+              </span>
+            </div>
           }
         />
 
@@ -364,6 +449,9 @@ export function StudySessionPage() {
                 className="action-row"
                 style={{ justifyContent: 'center', marginTop: 'var(--space-4)' }}
               >
+                <Link to={`/quiz/${deck.id}`} className="btn btn-secondary">
+                  Written Quiz (Practice)
+                </Link>
                 <Link to={`/decks/${deck.id}`} className="btn btn-secondary">
                   Manage Cards
                 </Link>
@@ -388,6 +476,9 @@ export function StudySessionPage() {
               >
                 Start Timed Mode (15s/card)
               </button>
+              <Link to={`/quiz/${deck.id}`} className="btn btn-secondary">
+                Written Quiz
+              </Link>
               <Link to={`/decks/${deck.id}`} className="btn btn-secondary">
                 Edit Cards
               </Link>
@@ -471,6 +562,11 @@ export function StudySessionPage() {
                   >
                     Timed (15s)
                   </button>
+                  {totalCount > 0 && (
+                    <Link to={`/quiz/${deck.id}`} className="btn btn-secondary btn-sm">
+                      Quiz
+                    </Link>
+                  )}
                   <Link to={`/decks/${deck.id}`} className="btn btn-secondary btn-sm">
                     Cards
                   </Link>
