@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { SessionSummaryView } from '../components/SessionSummaryView';
 import { StatusBanner } from '../components/StatusBanner';
 import { StudyCardView } from '../components/StudyCardView';
+import { StudyTimerBar } from '../components/StudyTimerBar';
 import { formatDateTime, formatRelativeTime } from '../domain/format';
 import { generateId } from '../domain/id';
 import { getDueCardsForDeck, getNearestNextReviewAt } from '../domain/leitner';
@@ -13,10 +14,16 @@ import {
   getCurrentSessionCard,
   revealSessionAnswer,
   startStudySession,
+  type AnswerOutcome,
 } from '../domain/studySession';
 import { useAppState } from '../hooks/AppStateContext';
 import { useNow } from '../hooks/useNow';
+import { useStudyTimer } from '../hooks/useStudyTimer';
 import type { SessionMode, SessionSummary } from '../types/models';
+
+function buildStepKey(sessionId: string, cardIndex: number): string {
+  return `${sessionId}:${cardIndex}`;
+}
 
 export function StudySessionPage() {
   const { deckId } = useParams();
@@ -31,12 +38,86 @@ export function StudySessionPage() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
 
+  // Keep latest state in a ref so timer callbacks always read fresh data without resetting the timer
+  const dataRef = useRef(data);
+  dataRef.current = data;
+
+  // Synchronous per-step submission lock preventing double clicks and click-vs-timeout races
+  const submittedStepKeyRef = useRef<string | null>(null);
+
   const activeSession = data.activeSession;
+  const isConflictView =
+    activeSession !== null && deckId !== undefined && deckId !== activeSession.deckId;
+  const currentCard = activeSession ? getCurrentSessionCard(data) : null;
 
-  const getDeckName = (id: string): string =>
-    data.decks.find((deck) => deck.id === id)?.name ?? 'Unknown Deck';
+  const currentStepKey = activeSession
+    ? buildStepKey(activeSession.id, activeSession.currentIndex)
+    : 'idle';
 
-  const handleStartSession = (targetDeckId: string, mode: SessionMode = 'normal') => {
+  const isTimedCardActive =
+    activeSession !== null &&
+    activeSession.mode === 'timed' &&
+    !isConflictView &&
+    currentCard !== null;
+
+  const getDeckName = useCallback(
+    (id: string): string =>
+      dataRef.current.decks.find((deck) => deck.id === id)?.name ?? 'Unknown Deck',
+    []
+  );
+
+  const submitCardOutcome = useCallback(
+    (expectedStepKey: string, outcome: AnswerOutcome) => {
+      if (submittedStepKeyRef.current === expectedStepKey) {
+        return;
+      }
+
+      const currentData = dataRef.current;
+      const session = currentData.activeSession;
+      if (!session) return;
+
+      const actualStepKey = buildStepKey(session.id, session.currentIndex);
+      if (actualStepKey !== expectedStepKey) {
+        return;
+      }
+
+      const result = answerCurrentCard(currentData, outcome, Date.now());
+      if (!result.ok) {
+        setSessionError(result.error);
+        return;
+      }
+
+      // Lock this step immediately before React re-renders
+      submittedStepKeyRef.current = expectedStepKey;
+      setSessionError(null);
+
+      if (result.summary) {
+        setConfirmEndOpen(false);
+        setCompletedSummary({
+          summary: result.summary,
+          deckName: getDeckName(result.summary.deckId),
+        });
+      }
+
+      updateData(() => result.data);
+    },
+    [getDeckName, updateData]
+  );
+
+  const handleTimeout = useCallback(
+    (expiredKey: string) => {
+      submitCardOutcome(expiredKey, { isCorrect: false, timedOut: true });
+    },
+    [submitCardOutcome]
+  );
+
+  const timer = useStudyTimer({
+    enabled: isTimedCardActive,
+    resetKey: currentStepKey,
+    onExpire: handleTimeout,
+  });
+
+  const handleStartSession = (targetDeckId: string, mode: SessionMode) => {
     setSessionError(null);
     const result = startStudySession(data, targetDeckId, mode, generateId(), Date.now());
 
@@ -51,6 +132,7 @@ export function StudySessionPage() {
       return;
     }
 
+    submittedStepKeyRef.current = null;
     setCompletedSummary(null);
     updateData(() => result.data);
   };
@@ -60,27 +142,19 @@ export function StudySessionPage() {
     updateData((prev) => revealSessionAnswer(prev));
   };
 
-  const handleAnswer = (isCorrect: boolean) => {
-    setSessionError(null);
-    const result = answerCurrentCard(data, { isCorrect }, Date.now());
-    if (!result.ok) {
-      setSessionError(result.error);
-      return;
-    }
-
-    if (result.summary) {
-      setCompletedSummary({
-        summary: result.summary,
-        deckName: getDeckName(result.summary.deckId),
-      });
-    }
-    updateData(() => result.data);
+  const handleManualAnswer = (isCorrect: boolean) => {
+    if (!activeSession) return;
+    submitCardOutcome(buildStepKey(activeSession.id, activeSession.currentIndex), {
+      isCorrect,
+      timedOut: false,
+    });
   };
 
   const handleConfirmEndEarly = () => {
-    const result = endStudySessionEarly(data, Date.now());
+    const result = endStudySessionEarly(dataRef.current, Date.now());
     setConfirmEndOpen(false);
     setSessionError(null);
+    submittedStepKeyRef.current = null;
 
     if (result.summary) {
       setCompletedSummary({
@@ -111,8 +185,8 @@ export function StudySessionPage() {
   if (activeSession) {
     const activeDeckName = getDeckName(activeSession.deckId);
 
-    // Enforce single unfinished session rule if user tries to open a different deck
-    if (deckId && deckId !== activeSession.deckId) {
+    // Enforce single unfinished session rule if user navigates to a different deck
+    if (isConflictView && deckId) {
       const requestedDeckName = getDeckName(deckId);
       return (
         <div className="study-shell">
@@ -120,8 +194,9 @@ export function StudySessionPage() {
             <h1 className="page-title">Unfinished Session in Progress</h1>
             <p className="page-subtitle">
               Only one unfinished study session is allowed at a time. You currently have an
-              active session for <strong>{activeDeckName}</strong> (card{' '}
-              {activeSession.currentIndex + 1} of {activeSession.cardIds.length}).
+              active {activeSession.mode === 'timed' ? 'timed ' : ''}session for{' '}
+              <strong>{activeDeckName}</strong> (card {activeSession.currentIndex + 1} of{' '}
+              {activeSession.cardIds.length}).
             </p>
             <p className="page-subtitle">
               Resume your current session, or end it early before starting{' '}
@@ -158,7 +233,6 @@ export function StudySessionPage() {
       );
     }
 
-    const currentCard = getCurrentSessionCard(data);
     if (!currentCard) {
       return (
         <div className="study-shell">
@@ -196,8 +270,11 @@ export function StudySessionPage() {
           session={activeSession}
           card={currentCard}
           onRevealAnswer={handleRevealAnswer}
-          onAnswer={handleAnswer}
+          onAnswer={handleManualAnswer}
           onRequestEndEarly={() => setConfirmEndOpen(true)}
+          timerSlot={
+            activeSession.mode === 'timed' ? <StudyTimerBar timer={timer} /> : undefined
+          }
         />
 
         <ConfirmModal
@@ -283,7 +360,10 @@ export function StudySessionPage() {
                   ({formatDateTime(nearestReviewAt)})
                 </p>
               )}
-              <div className="action-row" style={{ justifyContent: 'center', marginTop: 'var(--space-4)' }}>
+              <div
+                className="action-row"
+                style={{ justifyContent: 'center', marginTop: 'var(--space-4)' }}
+              >
                 <Link to={`/decks/${deck.id}`} className="btn btn-secondary">
                   Manage Cards
                 </Link>
@@ -299,7 +379,14 @@ export function StudySessionPage() {
                 className="btn btn-primary"
                 onClick={() => handleStartSession(deck.id, 'normal')}
               >
-                Start Study Session ({dueCards.length} due)
+                Start Normal Session ({dueCards.length} due)
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => handleStartSession(deck.id, 'timed')}
+              >
+                Start Timed Mode (15s/card)
               </button>
               <Link to={`/decks/${deck.id}`} className="btn btn-secondary">
                 Edit Cards
@@ -318,7 +405,7 @@ export function StudySessionPage() {
         <div>
           <h1 className="page-title">Study Sessions</h1>
           <p className="page-subtitle">
-            Pick a deck with due cards to start reviewing in Leitner order (oldest due first).
+            Pick a deck with due cards to start a normal or 15-second timed review session.
           </p>
         </div>
       </div>
@@ -374,7 +461,15 @@ export function StudySessionPage() {
                     disabled={dueCount === 0}
                     onClick={() => handleStartSession(deck.id, 'normal')}
                   >
-                    Start Session
+                    Normal
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={dueCount === 0}
+                    onClick={() => handleStartSession(deck.id, 'timed')}
+                  >
+                    Timed (15s)
                   </button>
                   <Link to={`/decks/${deck.id}`} className="btn btn-secondary btn-sm">
                     Cards
