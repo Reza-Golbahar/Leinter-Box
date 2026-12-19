@@ -1,7 +1,8 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { StatusBanner } from './components/StatusBanner';
-import { AppStateProvider, useAppState } from './hooks/AppStateContext';
+import { useAppState } from './hooks/AppStateContext';
+import { AppStateProvider } from './hooks/AppStateProvider';
 import { AllCardsPage } from './pages/AllCardsPage';
 import { DeckFlashcardsPage } from './pages/DeckFlashcardsPage';
 import { DecksPage } from './pages/DecksPage';

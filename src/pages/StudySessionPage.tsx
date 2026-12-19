@@ -26,10 +26,14 @@ import {
 import { useAppState } from '../hooks/AppStateContext';
 import { useNow } from '../hooks/useNow';
 import { useStudyTimer } from '../hooks/useStudyTimer';
-import type { SessionMode, SessionSummary } from '../types/models';
+import type { Deck, SessionMode, SessionSummary } from '../types/models';
 
 function buildStepKey(sessionId: string, cardIndex: number): string {
   return `${sessionId}:${cardIndex}`;
+}
+
+function findDeckName(decks: readonly Deck[], id: string): string {
+  return decks.find((deck) => deck.id === id)?.name ?? 'Unknown Deck';
 }
 
 export function StudySessionPage() {
@@ -45,11 +49,19 @@ export function StudySessionPage() {
   const [sessionError, setSessionError] = useState<string | null>(null);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
 
-  // In-memory Undo/Redo stacks (automatically cleared on reload or session end)
-  const [history, setHistory] = useState<StudyHistoryState>(() => createEmptyHistory());
+  // In-memory Undo/Redo stacks keyed to the active session ID
+  const [historyState, setHistoryState] = useState<{
+    sessionId: string | null;
+    history: StudyHistoryState;
+  }>(() => ({
+    sessionId: null,
+    history: createEmptyHistory(),
+  }));
 
   const dataRef = useRef(data);
-  dataRef.current = data;
+  useEffect(() => {
+    dataRef.current = data;
+  }, [data]);
 
   const submittedStepKeyRef = useRef<string | null>(null);
 
@@ -63,10 +75,10 @@ export function StudySessionPage() {
     ? buildStepKey(activeSession.id, activeSession.currentIndex)
     : 'idle';
 
-  // Clear in-memory history whenever a session finishes, changes, or disappears
-  useEffect(() => {
-    setHistory(createEmptyHistory());
-  }, [activeSessionId]);
+  const history =
+    activeSessionId !== null && historyState.sessionId === activeSessionId
+      ? historyState.history
+      : createEmptyHistory();
 
   // Release step lock after React commits navigation to a different card index
   useEffect(() => {
@@ -78,12 +90,6 @@ export function StudySessionPage() {
     activeSession.mode === 'timed' &&
     !isConflictView &&
     currentCard !== null;
-
-  const getDeckName = useCallback(
-    (id: string): string =>
-      dataRef.current.decks.find((deck) => deck.id === id)?.name ?? 'Unknown Deck',
-    []
-  );
 
   const submitCardOutcome = useCallback(
     (expectedStepKey: string, outcome: AnswerOutcome) => {
@@ -100,7 +106,7 @@ export function StudySessionPage() {
         return;
       }
 
-      const result = answerCurrentCard(currentData, outcome, Date.now());
+      const result = answerCurrentCard(currentData, outcome);
       if (!result.ok) {
         setSessionError(result.error);
         return;
@@ -111,29 +117,34 @@ export function StudySessionPage() {
 
       if (result.summary) {
         setConfirmEndOpen(false);
-        setHistory(createEmptyHistory());
+        setHistoryState({ sessionId: null, history: createEmptyHistory() });
         setCompletedSummary({
           summary: result.summary,
-          deckName: getDeckName(result.summary.deckId),
+          deckName: findDeckName(currentData.decks, result.summary.deckId),
         });
       } else if (
         sessionBefore.mode === 'normal' &&
         result.data.activeSession !== null
       ) {
         const sessionAfter = result.data.activeSession;
-        setHistory((prev) =>
-          pushHistoryEntry(prev, {
-            cardBefore: result.cardBefore,
-            cardAfter: result.cardAfter,
-            sessionBefore,
-            sessionAfter,
-          })
-        );
+        setHistoryState((prev) => {
+          const baseHistory =
+            prev.sessionId === sessionBefore.id ? prev.history : createEmptyHistory();
+          return {
+            sessionId: sessionBefore.id,
+            history: pushHistoryEntry(baseHistory, {
+              cardBefore: result.cardBefore,
+              cardAfter: result.cardAfter,
+              sessionBefore,
+              sessionAfter,
+            }),
+          };
+        });
       }
 
       updateData(() => result.data);
     },
-    [getDeckName, updateData]
+    [updateData]
   );
 
   const handleTimeout = useCallback(
@@ -149,26 +160,32 @@ export function StudySessionPage() {
     onExpire: handleTimeout,
   });
 
-  const handleStartSession = (targetDeckId: string, mode: SessionMode) => {
-    setSessionError(null);
-    const result = startStudySession(data, targetDeckId, mode, generateId(), Date.now());
+  const handleStartSession = useCallback(
+    (targetDeckId: string, mode: SessionMode) => {
+      setSessionError(null);
+      const result = startStudySession(data, targetDeckId, mode, generateId());
 
-    if (!result.ok) {
-      if (result.reason === 'no_due_cards') {
-        setSessionError('No cards are currently due in this deck.');
-      } else if (result.reason === 'active_session_exists') {
-        setSessionError('Finish or end your active study session before starting a new one.');
-      } else {
-        setSessionError('Selected deck could not be found.');
+      if (!result.ok) {
+        if (result.reason === 'no_due_cards') {
+          setSessionError('No cards are currently due in this deck.');
+        } else if (result.reason === 'active_session_exists') {
+          setSessionError('Finish or end your active study session before starting a new one.');
+        } else {
+          setSessionError('Selected deck could not be found.');
+        }
+        return;
       }
-      return;
-    }
 
-    submittedStepKeyRef.current = null;
-    setHistory(createEmptyHistory());
-    setCompletedSummary(null);
-    updateData(() => result.data);
-  };
+      submittedStepKeyRef.current = null;
+      setHistoryState({
+        sessionId: result.session.id,
+        history: createEmptyHistory(),
+      });
+      setCompletedSummary(null);
+      updateData(() => result.data);
+    },
+    [data, updateData]
+  );
 
   const handleRevealAnswer = () => {
     setSessionError(null);
@@ -184,36 +201,42 @@ export function StudySessionPage() {
   };
 
   const handleUndo = () => {
-    const result = applyUndo(dataRef.current, history);
+    const result = applyUndo(data, history);
     if (!result.ok) return;
 
     submittedStepKeyRef.current = null;
     setSessionError(null);
-    setHistory(result.history);
+    setHistoryState({
+      sessionId: activeSessionId,
+      history: result.history,
+    });
     updateData(() => result.data);
   };
 
   const handleRedo = () => {
-    const result = applyRedo(dataRef.current, history);
+    const result = applyRedo(data, history);
     if (!result.ok) return;
 
     submittedStepKeyRef.current = null;
     setSessionError(null);
-    setHistory(result.history);
+    setHistoryState({
+      sessionId: activeSessionId,
+      history: result.history,
+    });
     updateData(() => result.data);
   };
 
   const handleConfirmEndEarly = () => {
-    const result = endStudySessionEarly(dataRef.current, Date.now());
+    const result = endStudySessionEarly(data);
     setConfirmEndOpen(false);
     setSessionError(null);
     submittedStepKeyRef.current = null;
-    setHistory(createEmptyHistory());
+    setHistoryState({ sessionId: null, history: createEmptyHistory() });
 
     if (result.summary) {
       setCompletedSummary({
         summary: result.summary,
-        deckName: getDeckName(result.summary.deckId),
+        deckName: findDeckName(data.decks, result.summary.deckId),
       });
     }
     updateData(() => result.data);
@@ -237,10 +260,10 @@ export function StudySessionPage() {
 
   // 2. Active Session Exists
   if (activeSession) {
-    const activeDeckName = getDeckName(activeSession.deckId);
+    const activeDeckName = findDeckName(data.decks, activeSession.deckId);
 
     if (isConflictView && deckId) {
-      const requestedDeckName = getDeckName(deckId);
+      const requestedDeckName = findDeckName(data.decks, deckId);
       return (
         <div className="study-shell">
           <section className="surface-card page-stack">

@@ -25,12 +25,18 @@ export function useStudyTimer({
   warningThresholdMs = TIMED_WARNING_THRESHOLD_MS,
   onExpire,
 }: UseStudyTimerOptions): TimerSnapshot {
-  const [snapshot, setSnapshot] = useState<TimerSnapshot>(() =>
-    createFullTimerSnapshot(durationMs)
-  );
+  const [timerState, setTimerState] = useState<{
+    key: string;
+    snapshot: TimerSnapshot;
+  }>(() => ({
+    key: resetKey,
+    snapshot: createFullTimerSnapshot(durationMs),
+  }));
 
   const onExpireRef = useRef(onExpire);
-  onExpireRef.current = onExpire;
+  useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
 
   const expiredKeyRef = useRef<string | null>(null);
 
@@ -41,13 +47,12 @@ export function useStudyTimer({
 
     const deadline = createTimerDeadline(Date.now(), durationMs);
     expiredKeyRef.current = null;
-    setSnapshot(getTimerSnapshot(deadline, Date.now(), durationMs, warningThresholdMs));
 
     let intervalId: number | null = null;
 
     const evaluate = () => {
       const next = getTimerSnapshot(deadline, Date.now(), durationMs, warningThresholdMs);
-      setSnapshot(next);
+      setTimerState({ key: resetKey, snapshot: next });
 
       if (next.isExpired && expiredKeyRef.current !== resetKey) {
         expiredKeyRef.current = resetKey;
@@ -76,5 +81,9 @@ export function useStudyTimer({
     };
   }, [enabled, resetKey, durationMs, warningThresholdMs]);
 
-  return snapshot;
+  if (!enabled || timerState.key !== resetKey) {
+    return createFullTimerSnapshot(durationMs);
+  }
+
+  return timerState.snapshot;
 }
