@@ -17,9 +17,20 @@ import {
   updateFlashcard,
   updateIntervalUnit,
 } from '../domain/collection';
+import {
+  createClozeNoteWithCards,
+  deleteClozeNoteCascade,
+  updateClozeNoteWithCards,
+} from '../domain/cloze';
 import { generateId } from '../domain/id';
 import { loadAppData, saveAppData } from '../storage/localStorage';
-import type { AppData, Deck, Flashcard, IntervalUnit } from '../types/models';
+import type {
+  AppData,
+  ClozeNote,
+  Deck,
+  Flashcard,
+  IntervalUnit,
+} from '../types/models';
 
 export type MutationFeedback<T = undefined> =
   | { ok: true; payload: T }
@@ -44,6 +55,20 @@ interface AppStateContextValue {
     answer: string
   ) => MutationFeedback<Flashcard>;
   removeCard: (cardId: string) => void;
+  createClozeNote: (
+    deckId: string,
+    sourceText: string
+  ) => MutationFeedback<{ note: ClozeNote; addedCount: number }>;
+  editClozeNote: (
+    noteId: string,
+    sourceText: string
+  ) => MutationFeedback<{
+    note: ClozeNote;
+    keptCount: number;
+    addedCount: number;
+    removedCount: number;
+  }>;
+  removeClozeNote: (noteId: string) => void;
   setIntervalUnit: (unit: IntervalUnit) => void;
 }
 
@@ -129,6 +154,61 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
     setData((prev) => deleteFlashcard(prev, cardId));
   }, []);
 
+  const createClozeNote = useCallback(
+    (
+      deckId: string,
+      sourceText: string
+    ): MutationFeedback<{ note: ClozeNote; addedCount: number }> => {
+      const result = createClozeNoteWithCards(data, {
+        noteId: generateId(),
+        deckId,
+        sourceText,
+        createCardId: generateId,
+      });
+      if (!result.ok) return result;
+      setData(result.data);
+      return {
+        ok: true,
+        payload: { note: result.note, addedCount: result.addedCount },
+      };
+    },
+    [data]
+  );
+
+  const editClozeNote = useCallback(
+    (
+      noteId: string,
+      sourceText: string
+    ): MutationFeedback<{
+      note: ClozeNote;
+      keptCount: number;
+      addedCount: number;
+      removedCount: number;
+    }> => {
+      const result = updateClozeNoteWithCards(data, {
+        noteId,
+        sourceText,
+        createCardId: generateId,
+      });
+      if (!result.ok) return result;
+      setData(result.data);
+      return {
+        ok: true,
+        payload: {
+          note: result.note,
+          keptCount: result.keptCount,
+          addedCount: result.addedCount,
+          removedCount: result.removedCount,
+        },
+      };
+    },
+    [data]
+  );
+
+  const removeClozeNote = useCallback((noteId: string) => {
+    setData((prev) => deleteClozeNoteCascade(prev, noteId));
+  }, []);
+
   const setIntervalUnit = useCallback((unit: IntervalUnit) => {
     setData((prev) => updateIntervalUnit(prev, unit));
   }, []);
@@ -145,6 +225,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       createCard,
       editCard,
       removeCard,
+      createClozeNote,
+      editClozeNote,
+      removeClozeNote,
       setIntervalUnit,
     }),
     [
@@ -158,6 +241,9 @@ export function AppStateProvider({ children }: { children: ReactNode }) {
       createCard,
       editCard,
       removeCard,
+      createClozeNote,
+      editClozeNote,
+      removeClozeNote,
       setIntervalUnit,
     ]
   );

@@ -187,27 +187,34 @@ export function updateFlashcard(
   };
 }
 
-function pruneCardFromSession(
+export function pruneCardsFromSession(
   session: StudySession | null,
-  deletedCardId: string
+  deletedCardIds: ReadonlySet<string>
 ): StudySession | null {
-  if (!session) return null;
+  if (!session || deletedCardIds.size === 0) return session;
 
-  const deletedIdx = session.cardIds.indexOf(deletedCardId);
-  if (deletedIdx === -1) return session;
+  let removedBeforeCurrent = 0;
+  let currentWasRemoved = false;
+  const nextCardIds: string[] = [];
 
-  const nextCardIds = session.cardIds.filter((id) => id !== deletedCardId);
-  if (nextCardIds.length === 0) return null;
+  for (let i = 0; i < session.cardIds.length; i += 1) {
+    const id = session.cardIds[i];
+    if (id === undefined) continue;
 
-  let nextIndex = session.currentIndex;
-  let nextStep = session.step;
-
-  if (deletedIdx < session.currentIndex) {
-    nextIndex = session.currentIndex - 1;
-  } else if (deletedIdx === session.currentIndex) {
-    nextStep = 'question';
+    if (deletedCardIds.has(id)) {
+      if (i < session.currentIndex) {
+        removedBeforeCurrent += 1;
+      } else if (i === session.currentIndex) {
+        currentWasRemoved = true;
+      }
+    } else {
+      nextCardIds.push(id);
+    }
   }
 
+  if (nextCardIds.length === 0) return null;
+
+  const nextIndex = session.currentIndex - removedBeforeCurrent;
   if (nextIndex >= nextCardIds.length) {
     return null;
   }
@@ -216,15 +223,26 @@ function pruneCardFromSession(
     ...session,
     cardIds: nextCardIds,
     currentIndex: nextIndex,
-    step: nextStep,
+    step: currentWasRemoved ? 'question' : session.step,
   };
 }
 
 export function deleteFlashcard(state: AppData, cardId: string): AppData {
+  const target = state.cards.find((card) => card.id === cardId);
+  if (!target) return state;
+
+  const nextCards = state.cards.filter((card) => card.id !== cardId);
+  const nextClozeNotes =
+    target.clozeNoteId !== undefined &&
+    !nextCards.some((card) => card.clozeNoteId === target.clozeNoteId)
+      ? state.clozeNotes.filter((note) => note.id !== target.clozeNoteId)
+      : state.clozeNotes;
+
   return {
     ...state,
-    cards: state.cards.filter((card) => card.id !== cardId),
-    activeSession: pruneCardFromSession(state.activeSession, cardId),
+    cards: nextCards,
+    clozeNotes: nextClozeNotes,
+    activeSession: pruneCardsFromSession(state.activeSession, new Set([cardId])),
   };
 }
 
