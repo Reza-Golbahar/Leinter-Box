@@ -7,6 +7,8 @@ import { DeckFlashcardsPage } from './pages/DeckFlashcardsPage';
 import { DecksPage } from './pages/DecksPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { StudySessionPage } from './pages/StudySessionPage';
+import { WrittenQuizPage } from './pages/WrittenQuizPage';
+
 
 function StorageNoticeBar() {
   const { storageNotice, dismissStorageNotice } = useAppState();
@@ -37,6 +39,7 @@ export function App() {
             <Route path="cards" element={<AllCardsPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="quiz/:deckId" element={<WrittenQuizPage />} />
           </Route>
         </Routes>
       </BrowserRouter>

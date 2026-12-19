@@ -193,6 +193,12 @@ export function DecksPage() {
                       <Link to={`/study/${deck.id}`} className="btn btn-primary btn-sm">
                         Study
                       </Link>
+                      {totalCount > 0 && (
+                      <Link to={`/quiz/${deck.id}`} className="btn btn-secondary btn-sm">
+                      Quiz
+                      </Link>
+                      )}
+
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"

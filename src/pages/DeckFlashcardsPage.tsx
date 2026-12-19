@@ -177,6 +177,11 @@ export function DeckFlashcardsPage() {
           <Link to={`/study/${deck.id}`} className="btn btn-primary">
             Study Deck
           </Link>
+          {deckCards.length > 0 && (
+          <Link to={`/quiz/${deck.id}`} className="btn btn-secondary">
+            Written Quiz
+          </Link>
+          )}
         </div>
       </div>
 
