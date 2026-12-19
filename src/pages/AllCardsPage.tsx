@@ -31,10 +31,16 @@ export function AllCardsPage() {
     return map;
   }, [data.decks]);
 
-  const statusCounts = useMemo(
-    () => getCardStatusCounts(data.cards, now),
-    [data.cards, now]
+    const searchMatchedCards = useMemo(
+    () => filterFlashcards(data.cards, { query: searchQuery, status: 'all', now }),
+    [data.cards, searchQuery, now]
   );
+
+  const statusCounts = useMemo(
+    () => getCardStatusCounts(searchMatchedCards, now),
+    [searchMatchedCards, now]
+  );
+
 
   const filteredCards = useMemo(
     () =>
